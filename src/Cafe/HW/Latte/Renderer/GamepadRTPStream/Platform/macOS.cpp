@@ -7,6 +7,8 @@
 #include <CoreVideo/CVPixelBuffer.h>
 #include <IOSurface/IOSurfaceRef.h>
 #include <VideoToolbox/VideoToolbox.h>
+#include <memory>
+#include <mutex>
 #include <random>
 
 namespace
@@ -563,19 +565,37 @@ private:
 
 namespace GamepadRTPStream::Platform
 {
-static std::unique_ptr<MetalVideoToolboxStream> s_worker;
-void Shutdown() { s_worker.reset(); }
+static std::shared_ptr<MetalVideoToolboxStream> s_worker;
+static std::mutex s_workerMutex;
+
+void Shutdown()
+{
+	std::scoped_lock lock(s_workerMutex);
+	s_worker.reset();
+}
 void SubmitFrame(std::vector<uint8>&& rgbData, sint32 width, sint32 height)
 {
-	if (!s_worker) s_worker = std::make_unique<MetalVideoToolboxStream>();
+	std::shared_ptr<MetalVideoToolboxStream> worker;
+	{
+		std::scoped_lock lock(s_workerMutex);
+		if (!s_worker)
+			s_worker = std::make_shared<MetalVideoToolboxStream>();
+		worker = s_worker;
+	}
 	CaptureFrame frame{std::move(rgbData), width, height};
-	s_worker->SubmitRGB(std::move(frame));
+	worker->SubmitRGB(std::move(frame));
 }
 void SubmitMetalFrame(MetalRenderer* renderer, MTL::Texture* texture)
 {
 	if (!renderer || !texture) return;
-	if (!s_worker) s_worker = std::make_unique<MetalVideoToolboxStream>();
-	s_worker->Submit(renderer, texture);
+	std::shared_ptr<MetalVideoToolboxStream> worker;
+	{
+		std::scoped_lock lock(s_workerMutex);
+		if (!s_worker)
+			s_worker = std::make_shared<MetalVideoToolboxStream>();
+		worker = s_worker;
+	}
+	worker->Submit(renderer, texture);
 }
 std::string GetH264SpropParameterSets()
 {
